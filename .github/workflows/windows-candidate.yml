@@ -1,0 +1,49 @@
+name: Windows installer acceptance
+on:
+  push:
+    branches: [qa/rebuild-1492d125]
+permissions: {}
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 18
+    permissions:
+      contents: write # Required to see draft assets. Only fetch receives the token.
+    env:
+      EXE_SHA: 1492d1257c0dd7668e8bb9e8f1f14698553e09777797686ab820d5d49ce577f5
+    steps:
+      - name: Fetch checksum-pinned draft inputs
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import os, subprocess, json, hashlib
+          repo = "repos/ASD-brighter/DidaAI-updates/releases/"
+          draft = json.loads(subprocess.check_output(["gh","api",repo+"466454619"]))
+          assert draft["draft"] and draft["prerelease"]
+          for name,sha in [("DidaAI-Setup-8.0.11-x64.exe",os.environ["EXE_SHA"]),("qa-harness.zip","ccd375aba2339c5803c4e8b4e48b23a8ad53698cc219689305f022f346577857")]:
+              asset, = [a for a in draft["assets"] if a["name"]==name]
+              with open(name,"xb") as dest:
+                  subprocess.run(["gh","api",repo+"assets/"+str(asset["id"]),"-H","Accept: application/octet-stream"],stdout=dest,check=True)
+              assert hashlib.sha256(open(name,"rb").read()).hexdigest()==sha
+      - name: Run original real-entry-data-acceptance
+        shell: python
+        run: |
+          import os, subprocess, json, pathlib, urllib.request, hashlib, zipfile, sys
+          zipfile.ZipFile("qa-harness.zip").extractall("tests")
+          urllib.request.urlretrieve("https://github.com/ASD-brighter/DidaAI-updates/releases/download/v0.12.13/DidaAI-0.12.13-x64.zip","baseline.zip")
+          assert hashlib.sha256(open("baseline.zip","rb").read()).hexdigest()=="d1a2a1c653155b899606b210cc20ade059fa0492e5b73e95296df59cb2878e99"
+          zipfile.ZipFile("baseline.zip").extractall("baseline")
+          work = pathlib.Path(os.environ["RUNNER_TEMP"])/"accept"
+          args = [sys.executable,"-I","-B","-X","utf8","tests/run_upgrade_acceptance.py",
+                  "--baseline-root","baseline","--installer","DidaAI-Setup-8.0.11-x64.exe",
+                  "--installer-sha256",os.environ["EXE_SHA"],"--release-id","8.0.11-rebuild-20261202-a1",
+                  "--product-version","8.0.11","--data-schema","12","--work",work,"--output","results"]
+          result = subprocess.run(args,capture_output=True,timeout=840)
+          summary = pathlib.Path("results/summary.json")
+          if summary.exists():
+              report = json.loads(summary.read_text("utf8"))
+              print("RESULT_JSON="+json.dumps({k:v for k,v in report.items() if k!="error"}))
+              if report.get("error"): print(report["error"].splitlines()[-1][:200])
+          result.check_returncode()
+          assert report["passed"] and report["installer_sha256"]==os.environ["EXE_SHA"]
